@@ -17,14 +17,10 @@ export function createApp() {
 
   // GET /resources
   // Task 1: Enhanced endpoint with filtering, pagination, and input validation.
-  // Supports query parameters:
-  //   - type: filter by resource type (doc, sheet, slide)
-  //   - status: filter by status (draft, published, archived)
-  //   - limit: number of results (1-100, default 20)
-  //   - offset: pagination offset (default 0)
+  // Task 2: Now enforces access control based on x-user-id header.
   app.get('/resources', async (_req, res, next) => {
     try {
-      // Parse and validate pagination parameters
+      // Parse and validate pagination
       const limit = _req.query.limit ? parseInt(_req.query.limit as string, 10) : DEFAULT_LIMIT;
       const offset = _req.query.offset ? parseInt(_req.query.offset as string, 10) : 0;
 
@@ -48,6 +44,7 @@ export function createApp() {
       }
 
       const resources = await findResources({
+        userId: _req.userId,
         limit,
         offset,
         type,
@@ -61,9 +58,14 @@ export function createApp() {
 
   // GET /resources/recent
   // Caller #2 of the shared findResources path.
+  // Task 2: Now respects access control based on x-user-id header.
   app.get('/resources/recent', async (_req, res, next) => {
     try {
-      const resources = await findResources({ limit: 10, orderBy: 'created_at desc' });
+      const resources = await findResources({
+        userId: _req.userId,
+        limit: 10,
+        orderBy: 'created_at desc',
+      });
       res.json(resources);
     } catch (err) {
       next(err);
@@ -72,10 +74,16 @@ export function createApp() {
 
   // GET /users/:userId/resources
   // Caller #3 of the shared findResources path.
+  // Filters by owner, but respects access control: user can query any userId
+  // but only sees resources they have access to (own or shared).
+  // Admins can see any user's resources.
   app.get('/users/:userId/resources', async (req, res, next) => {
     try {
       const ownerId = Number(req.params.userId);
-      const resources = await findResources({ ownerId });
+      const resources = await findResources({
+        userId: req.userId,
+        ownerId,
+      });
       res.json(resources);
     } catch (err) {
       next(err);
