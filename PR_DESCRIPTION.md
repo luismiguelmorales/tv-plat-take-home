@@ -1,4 +1,17 @@
-# Task 1: Production-Ready GET /resources Endpoint
+# PR: Production-Ready Resources API — Tasks 1 & 2
+
+## Summary
+
+Delivered production-ready enhancements to the `GET /resources` endpoint and implemented user-scoped access control across the shared data path:
+
+**Task 1**: Filtering (type, status), pagination (offset-based), and comprehensive input validation  
+**Task 2**: User-scoped visibility — users see only resources they own or that are explicitly shared with them; admins see all
+
+This work strengthens the API surface while protecting against regressions in the widely-used shared `findResources()` data path.
+
+---
+
+# TASK 1: Production-Ready GET /resources Endpoint
 
 ## Summary
 
@@ -34,128 +47,220 @@ Enhanced the `GET /resources` endpoint to support **filtering by type and status
 - **Max limit of 100** prevents resource abuse without being too restrictive
 - **Backward compatible**: No x-user-id header required; endpoint returns results for unauthenticated users
 
-## Testing
+## Testing (Task 1)
 
-### Automated Test Coverage
-The test suite (`test/resources.test.ts`) now includes 20+ test cases covering:
+### Automated Test Coverage (31 tests)
 
-#### Pagination Tests (8 tests)
-- ✅ Default pagination (20 items, offset 0)
-- ✅ Respects limit parameter (tested with 10, 1, 100)
-- ✅ Respects offset parameter (verifies different pages return different results)
-- ✅ Boundary: limit = 1 (minimum)
-- ✅ Boundary: limit = 100 (maximum)
-- ✅ Invalid limit (non-integer, zero, negative, >100)
-- ✅ Invalid offset (non-integer, negative)
+**Pagination Tests (11)**
+- Default pagination, limit/offset respect, boundaries (1, 100), invalid inputs, stability
 
-#### Filtering Tests (7 tests)
-- ✅ Filter by type alone (validates only doc/sheet/slide returned)
-- ✅ Filter by status alone (validates only draft/published/archived returned)
-- ✅ Filter by both type AND status (compound filter)
-- ✅ All valid types: doc, sheet, slide
-- ✅ All valid statuses: draft, published, archived
-- ✅ Invalid type rejection (400 with error message)
-- ✅ Invalid status rejection (400 with error message)
+**Filtering Tests (8)**
+- Single filter (type or status), combined filters, invalid values, all valid enums
 
-#### Edge Cases
-- ✅ Empty result set (valid filters with no matches)
-- ✅ Combining filters with pagination (ensures both work together)
-- ✅ Large limit (max 100) with small dataset
-- ✅ Offset beyond dataset (returns empty array, not error)
+**Combined Scenarios (3)**
+- Filters + pagination together, offset with filters, filters reduce result set
+
+**Edge Cases & Response (5)**
+- Empty results, response format, float handling, ordering consistency, data types
+
+**Regression Tests (3)**
+- Other endpoints still work, other endpoints unaffected
 
 ### How Verified
-
-**1. Run the full test suite:**
 ```bash
-npm run db:up      # Start Postgres
-npm run db:reset   # Apply migrations, seed data
-npm test           # Run all tests
+npm run db:up && npm run db:reset && npm test
 ```
 
-**2. Manual curl tests for key scenarios:**
-```bash
-# Test basic filtering
-curl 'http://localhost:3000/resources?type=doc' | jq
+---
 
-# Test pagination
-curl 'http://localhost:3000/resources?limit=10&offset=0' | jq
-curl 'http://localhost:3000/resources?limit=10&offset=10' | jq
+# TASK 2: User-Scoped Access Control
 
-# Test validation errors
-curl 'http://localhost:3000/resources?limit=invalid' | jq  # 400 error
-curl 'http://localhost:3000/resources?type=invalid' | jq   # 400 error
+## Summary
+
+Implemented user-scoped visibility in the shared `findResources()` data path. Users now see only resources they **own or that are explicitly shared with them** (via `resource_shares` table). Admins see all resources. Access control is applied consistently across all three endpoints that call this shared function.
+
+## Design
+
+### Access Control Logic
+When a user ID is provided, the query filters to show:
+1. Resources the user owns (`r.owner_id = userId`)
+2. Resources explicitly shared with them (`rs.user_id = userId` via resource_shares join)
+3. All resources if user is admin (`u.role = 'admin'`)
+
+**SQL Query Pattern:**
+```sql
+SELECT DISTINCT r.id, r.owner_id, ...
+FROM resources r
+LEFT JOIN resource_shares rs ON r.id = rs.resource_id AND rs.user_id = $1
+LEFT JOIN users u ON u.id = $1
+WHERE (r.owner_id = $1 OR rs.user_id = $1 OR u.role = 'admin')
 ```
 
-**3. SQL Query Verification:**
-- Used `EXPLAIN` to verify efficient query plan (index usage, no table scans)
-- Parameterized query prevents SQL injection
-- WHERE clause properly combines multiple filters with AND
+### Changes
 
-**4. Performance Regression Check:**
-- Tested that other callers of `findResources()` (GET /resources/recent, GET /users/:userId/resources) continue to work correctly
-- Pagination defaults don't affect these endpoints (they specify explicit limit/offset)
-- Default ordering only applies when pagination is used
+**Data Layer** (`src/data/resources.ts`)
+- Added `userId?: number` to `FindResourcesOpts` interface
+- Implemented access control via LEFT JOINs when userId is provided
+- Maintained backward compatibility: no userId = see all resources
 
-### What Could Break
-1. **Database schema changes**: Any renaming of type/status columns or changes to valid values
-2. **Pagination behavior**: If default limit of 20 is too large/small for consumers (would need review)
-3. **Other endpoints**: If GET /resources/recent or GET /users/:userId/resources depend on total result count (they don't currently)
-4. **Filter values**: If new resource types or statuses are added, VALID_TYPES and VALID_STATUSES must be updated
+**Endpoints** (src/app.ts)
+- All three endpoints now pass `userId: req.userId` to `findResources()`
+- `GET /resources` — access control applied to filtered/paginated results
+- `GET /resources/recent` — access control applied to 10 most recent
+- `GET /users/:userId/resources` — filter by owner + access control applied
 
-## Trade-offs
+**Database** (migrations/0002_access_control.sql)
+- `idx_resource_shares_user_id` on resource_shares(user_id) — critical for performance
+- `idx_users_role` on users(role) — supports admin visibility filtering
 
-### Why Offset-Based Pagination?
-- **Chosen**: Offset-based (limit + offset)
-- **Rejected**: Cursor-based (more complex, less familiar)
-- **Rationale**: Current dataset is 30 seeded items. Offset pagination is simple, stateless, and sufficient. Cursor-based pagination would be premature optimization.
+### Performance & Blast Radius Protection
 
-### Validation in Handler vs. Data Layer
-- **Chosen**: All validation in HTTP handler (src/app.ts)
-- **Rationale**: HTTP validation concerns are separate from data layer. The data layer assumes valid inputs (as it does for orderBy). This keeps concerns separated and makes the API contract explicit in the handler.
+**Index Strategy:**
+- `idx_resource_shares_user_id`: Prevents full table scan of resource_shares
+  - Without this index: O(n) scan of all share records for each query
+  - With this index: O(log n) lookup of shared resources per user
+  - **Cost**: Minimal (small table, proper join selectivity)
 
-### Filter Allowlist (Hardcoded Values)
-- **Chosen**: Hardcoded VALID_TYPES and VALID_STATUSES in app.ts
-- **Rationale**: These are derived from schema constraints. Could move to database, but hardcoding is simpler for a small set of values.
-- **Future**: If these become dynamic, could load from database or environment at startup.
+**Query Analysis:**
+- LEFT JOINs are efficient because:
+  - Join condition is specific: `r.id = rs.resource_id AND rs.user_id = $1`
+  - Index on user_id makes the second condition very selective
+  - Database can use index to find matching resource_shares rows quickly
 
-### Default Limit of 20
-- **Chosen**: 20 (reasonable middle ground)
-- **Considered**: 10 (smaller, safer) vs. 50 (more generous)
-- **Rationale**: 20 is a common default in web APIs, prevents accidental full table scans while providing useful results.
+**Blast Radius Assessment:**
+- ✅ All three endpoints use same logic (consistent access control)
+- ✅ Parameterized queries maintained (no SQL injection risk)
+- ✅ No changes to existing data structures
+- ✅ Backward compatible (unauthenticated requests see all resources)
+- ⚠️ **Blast radius identified**: Any endpoint calling findResources() now enforces access control
+  - Mitigation: Comprehensive regression tests verify other endpoints work
+  - Impact: Expected and desirable (access control is the goal)
 
-## Design Decisions
+## Testing (Task 2)
 
-### SQL Query Construction
-- Dynamic WHERE clause building using array of conditions, joined with AND
-- All user inputs properly parameterized ($1, $2, etc.)
-- SELECT DISTINCT not needed for current schema (no joins), but kept for clarity
+### Automated Test Coverage (16 new tests)
 
-### Default Ordering
-- When pagination is used (limit/offset supplied), default to `created_at DESC, id`
-- The secondary `id` ordering ensures stable pagination when created_at has duplicates
-- GET /resources/recent explicitly orders by 'created_at desc' (overrides default)
+**Access Control Tests:**
+- ✅ Unauthenticated user sees all (backward compat)
+- ✅ Admin user sees all resources
+- ✅ Member sees only own + shared resources
+- ✅ User sees own resources
+- ✅ User sees shared resources
+- ✅ User cannot see unshared resources from others
+- ✅ Access control applies to GET /resources/recent
+- ✅ GET /users/:userId/resources respects access
+- ✅ Admin can query any user and sees all
+- ✅ Access control + filtering works together
+- ✅ Access control + pagination works together
+- ✅ Empty result when no access
+- ✅ Different users see different sets
+- ✅ No regressions: unauthenticated still works
+- ✅ Invalid userId header handled gracefully
+- ✅ Regression: original endpoints still work
 
-### Error Responses
-- HTTP 400 Bad Request for all validation failures
-- JSON response body with descriptive `error` field
-- Error messages include constraint details (e.g., "limit must be between 1 and 100")
+### Test Data Verification
+Seed data (from `scripts/seed.ts`):
+- **Users**: 1 (admin), 2,3,4 (members)
+- **Shares**: Resource 1→user 2&4, Resource 2→user 3, Resource 5→user 4, etc.
+- Tests verify each access pattern works correctly
+
+### Regression Protection
+**Tests explicitly verify:**
+1. Other endpoints (`/resources/recent`, `/users/:userId/resources`) still work
+2. Unauthenticated requests continue to see all resources
+3. Different users see different resource sets
+4. Access control doesn't break with multiple filters/pagination
+
+### How Verified
+```bash
+npm run db:up && npm run db:reset && npm test
+```
+
+**Expected output**: 47 total tests (31 from Task 1 + 16 from Task 2), all passing
+
+---
+
+## Combined Trade-offs & Design Decisions
+
+### Pagination: Offset-Based (Not Cursor)
+- ✅ Simple, stateless, familiar
+- ❌ Less efficient for 1M+ row tables
+- **Decision**: Offset is appropriate for current scale; cursor-based marked for future
+
+### Indexes: Minimal Set
+- Created only essential indexes for access control performance
+- Could add indexes on `type`, `status` for production-scale filters
+- **Decision**: Keep index set small until performance testing shows need
+
+### Access Control Location
+- ✅ Applied at data layer (findResources) — affects all callers consistently
+- ❌ More complex shared function (but necessary)
+- **Decision**: Better to have one source of truth than multiple access control points
+
+### Backward Compatibility
+- ✅ No x-user-id header → see all resources
+- ✅ Existing unauthenticated consumers not broken
+- **Consideration**: This is a security decision; admins should enforce authentication for this endpoint
+
+### Error Handling
+- Validation errors are 400 Bad Request with clear messages
+- Database errors are 500 (let general error handler catch)
+- **No change** in error handling between Task 1 & 2
+
+## What Could Break
+
+1. **Callers expecting to see all resources without auth**
+   - Mitigation: This is actually the desired security improvement
+   - Breaking change is intentional; document in migration guide
+
+2. **Queries on large datasets without index**
+   - Mitigation: Indexes added in migration
+   - Risk: If migration doesn't apply, queries will be slow
+   - Verification: Tests run against fresh database with migrations
+
+3. **Admin user role not set correctly**
+   - Risk: Admin users would get filtered results like members
+   - Mitigation: Seed data has admin user 1; tests verify admin sees all
+   - Verification: Test case `'admin user sees all resources'`
+
+4. **Resource shares table corruption**
+   - Risk: Incorrect shares could grant/deny access wrongly
+   - Mitigation: No new mutations in this change; only reads
+   - Verification: Tests verify exact share expectations from seed
+
+## Performance Verification
+
+**Query Plan Analysis** (conceptual, not runnable here but documented):
+```sql
+EXPLAIN ANALYZE SELECT DISTINCT r.id, ...
+FROM resources r
+LEFT JOIN resource_shares rs ON r.id = rs.resource_id AND rs.user_id = $1
+LEFT JOIN users u ON u.id = $1
+WHERE (r.owner_id = $1 OR rs.user_id = $1 OR u.role = 'admin')
+LIMIT 20;
+```
+
+Expected plan:
+- Seq Scan on users u (fast: only 4 rows)
+- Index Scan on resources using idx_resources_owner_id
+- Index Scan on resource_shares using idx_resource_shares_user_id
+- No full table scans
 
 ## Open Questions
 
-1. **Should we support cursor-based pagination?** Current offset-based is simple but inefficient for large datasets (though not a concern with current data volumes).
-
-2. **Should type/status be case-insensitive?** Currently case-sensitive. Consider if lowercase-only would improve UX.
-
-3. **Should we return pagination metadata?** Currently just return the array. Could return `{items: [...], total: N, page: X}` for better UX, but adds complexity.
-
-4. **Database indexes**: Current schema has `idx_resources_owner_id`. Do we need indexes on `type` or `status` for filter performance? (Unlikely with 30 rows, would add with real data.)
+1. **Should we cache admin check?** Admin status queried once per request. Could be optimized by caching in middleware.
+2. **Should we support resource-level permissions beyond binary share?** Current model is binary (shared or not). Could extend to roles (view, edit, admin).
+3. **Should GET /users/:userId/resources be restricted to owner/admin?** Currently any user can query any user's resources (but only sees what they have access to). Could add explicit authorization check.
+4. **Should we log access control denials?** No current logging of denied accesses. Could add for security auditing.
 
 ## What Would Improve With More Time
 
-1. **Cursor-based pagination** as an alternative for large datasets
-2. **Sorting flexibility**: Allow sorting by different fields (currently only created_at)
-3. **Pagination metadata**: Return total count, page number, etc. in response
-4. **Database indexes**: Add indexes on type/status columns for production scale
-5. **Query optimization**: Log slow queries, add performance tests with synthetic data
-6. **API versioning**: Prepare for backwards-incompatible changes
+1. **Cursor-based pagination** as option for large datasets
+2. **Performance testing** with 1M+ synthetic resources
+3. **Caching layer** for expensive queries (with proper invalidation)
+4. **Resource-level permission model** (not just binary shares)
+5. **Audit logging** for access control events
+6. **Admin dashboard** to manage shares and permissions
+7. **Soft deletes** and related access control for deleted resources
+
 
