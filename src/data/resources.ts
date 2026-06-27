@@ -3,7 +3,10 @@ import { pool } from '../db';
 export interface FindResourcesOpts {
   ownerId?: number;
   limit?: number;
+  offset?: number;
   orderBy?: string;
+  type?: string;
+  status?: string;
 }
 
 export interface ResourceRow {
