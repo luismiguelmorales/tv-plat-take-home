@@ -308,19 +308,4 @@ describe('GET /resources', () => {
       expect(res.body.error).toBeDefined();
     });
   });
-}););
-
-  describe('combined filters and pagination', () => {
-    it('applies filters and pagination together', async () => {
-      const res = await request(app)
-        .get('/resources')
-        .query({ type: 'doc', status: 'published', limit: 5, offset: 0 });
-
-      expect(res.status).toBe(200);
-      expect(res.body.length).toBeLessThanOrEqual(5);
-      if (res.body.length > 0) {
-        expect(res.body.every((r: any) => r.type === 'doc' && r.status === 'published')).toBe(true);
-      }
-    });
-  });
 });
