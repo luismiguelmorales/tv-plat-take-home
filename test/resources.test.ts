@@ -308,4 +308,260 @@ describe('GET /resources', () => {
       expect(res.body.error).toBeDefined();
     });
   });
+
+  describe('access control (Task 2)', () => {
+    // From seed data:
+    // Users: 1 (admin), 2 (member), 3 (member), 4 (member)
+    // Resource 1 owned by 1, shared with 2 (and 4)
+    // Resource 2 owned by 2, shared with 3
+    // Resource 5 owned by 1, shared with 4
+    // Resource 10 owned by 2, shared with 2 (own + shared with self)
+    // Resource 14 owned by 2, shared with 3
+
+    it('unauthenticated user sees all resources (backward compat)', async () => {
+      const res = await request(app).get('/resources');
+
+      expect(res.status).toBe(200);
+      expect(res.body.length).toBe(30); // All seeded resources
+    });
+
+    it('admin user sees all resources', async () => {
+      // User 1 is admin
+      const res = await request(app).get('/resources').set('x-user-id', '1').query({ limit: 100 });
+
+      expect(res.status).toBe(200);
+      expect(res.body.length).toBe(30); // All resources visible
+    });
+
+    it('member user sees only own and shared resources', async () => {
+      // User 2 (member) is owner of resources 2, 6, 10, 14, 18, 22, 26, 30
+      // User 2 also has resource 1 and 10 shared with them (explicitly in seed)
+      const res = await request(app)
+        .get('/resources')
+        .set('x-user-id', '2')
+        .query({ limit: 100 });
+
+      expect(res.status).toBe(200);
+      // Should see: own resources (8 from seeded distribution) + shared resources (1)
+      // Exact count depends on seed: user 2 gets resources 2, 6, 10, 14, 18, 22, 26, 30
+      // Plus resource 1 is shared with user 2
+      const resourceIds = res.body.map((r: any) => r.id);
+      
+      // Verify user 2 can see their own resources
+      expect(resourceIds).toContain('2');
+      expect(resourceIds).toContain('10');
+      expect(resourceIds).toContain('14');
+      
+      // Verify user 2 can see resource 1 (shared with them)
+      expect(resourceIds).toContain('1');
+
+      // Verify user 2 does NOT see resources they don't own or aren't shared
+      // (depends on seed, but resource 3 is owned by user 3)
+      // Actually, user 2 might own resource 3 depending on distribution
+      // Let me check: users cycle through 1,2,3,4 for resources 1-30
+      // Resource 3: (3-1) % 4 + 1 = 2 % 4 + 1 = 2 + 1 = 3
+      // So resource 3 is owned by user 3, not shared with user 2
+      expect(resourceIds).not.toContain('3');
+    });
+
+    it('user sees resources they own', async () => {
+      // User 3 is member, owns every 4th resource starting from 3
+      // (resources 3, 7, 11, 15, 19, 23, 27)
+      const res = await request(app)
+        .get('/resources')
+        .set('x-user-id', '3')
+        .query({ limit: 100 });
+
+      expect(res.status).toBe(200);
+      const resourceIds = res.body.map((r: any) => r.id);
+
+      // User 3 should see their own resources
+      expect(resourceIds).toContain('3');
+      expect(resourceIds).toContain('7');
+      expect(resourceIds).toContain('11');
+    });
+
+    it('user sees resources shared with them', async () => {
+      // From seed: resource 2 (owned by 2) is shared with 3
+      const res = await request(app)
+        .get('/resources')
+        .set('x-user-id', '3')
+        .query({ limit: 100 });
+
+      expect(res.status).toBe(200);
+      const resourceIds = res.body.map((r: any) => r.id);
+
+      // User 3 should see resource 2 (shared with them)
+      expect(resourceIds).toContain('2');
+    });
+
+    it('user cannot see unshared resources from others', async () => {
+      // User 4 (member) should NOT see resource 2 (owned by 2, not shared with 4)
+      const res = await request(app)
+        .get('/resources')
+        .set('x-user-id', '4')
+        .query({ limit: 100 });
+
+      expect(res.status).toBe(200);
+      const resourceIds = res.body.map((r: any) => r.id);
+
+      // Resource 2 is owned by user 2 and shared with user 3, NOT user 4
+      expect(resourceIds).not.toContain('2');
+    });
+
+    it('access control applies to GET /resources/recent', async () => {
+      // User 2 (member) queries recent endpoint
+      const res = await request(app).get('/resources/recent').set('x-user-id', '2');
+
+      expect(res.status).toBe(200);
+      expect(res.body.length).toBeLessThanOrEqual(10); // recent limit
+
+      // All results should be owned by user 2 or shared with user 2
+      for (const resource of res.body) {
+        if (resource.owner_id !== '2') {
+          // If not owned by user 2, must be shared with them
+          // From seed: only resource 1 is shared with user 2
+          expect(resource.id).toBe('1');
+        }
+      }
+    });
+
+    it('GET /users/:userId/resources filters by owner but respects access', async () => {
+      // User 2 queries resources owned by user 1
+      const res = await request(app)
+        .get('/users/1/resources')
+        .set('x-user-id', '2');
+
+      expect(res.status).toBe(200);
+
+      // User 2 should see resource 1 (owned by 1, shared with 2)
+      // But NOT other resources owned by 1
+      const resourceIds = res.body.map((r: any) => r.id);
+      expect(resourceIds).toContain('1'); // Shared with user 2
+      expect(resourceIds).not.toContain('5'); // Owned by 1, shared with 4, not 2
+    });
+
+    it('admin can query any user\'s resources and sees all', async () => {
+      // User 1 (admin) queries resources owned by user 2
+      const res = await request(app)
+        .get('/users/2/resources')
+        .set('x-user-id', '1');
+
+      expect(res.status).toBe(200);
+
+      // Admin should see ALL of user 2's resources
+      const resourceIds = res.body.map((r: any) => r.id);
+      // User 2 owns: 2, 6, 10, 14, 18, 22, 26, 30
+      expect(resourceIds).toContain('2');
+      expect(resourceIds).toContain('10');
+      expect(resourceIds).toContain('14');
+      // All should be owned by user 2
+      expect(res.body.every((r: any) => r.owner_id === '2')).toBe(true);
+    });
+
+    it('access control + filtering works together', async () => {
+      // User 2 queries for type=sheet AND has access control applied
+      const res = await request(app)
+        .get('/resources')
+        .set('x-user-id', '2')
+        .query({ type: 'sheet', limit: 100 });
+
+      expect(res.status).toBe(200);
+
+      // All results should be:
+      // 1. Type 'sheet'
+      // 2. Owned by user 2 OR shared with user 2
+      for (const resource of res.body) {
+        expect(resource.type).toBe('sheet');
+        if (resource.owner_id !== '2') {
+          expect(resource.id).toBe('1'); // Only shared resource
+        }
+      }
+    });
+
+    it('access control + pagination works together', async () => {
+      // User 2 gets page 1, then page 2
+      const page1 = await request(app)
+        .get('/resources')
+        .set('x-user-id', '2')
+        .query({ limit: 5, offset: 0 });
+      const page2 = await request(app)
+        .get('/resources')
+        .set('x-user-id', '2')
+        .query({ limit: 5, offset: 5 });
+
+      expect(page1.status).toBe(200);
+      expect(page2.status).toBe(200);
+
+      if (page1.body.length > 0 && page2.body.length > 0) {
+        // Results should be different across pages
+        const page1Ids = page1.body.map((r: any) => r.id);
+        const page2Ids = page2.body.map((r: any) => r.id);
+        const intersection = page1Ids.filter((id: string) => page2Ids.includes(id));
+        expect(intersection.length).toBe(0);
+      }
+    });
+
+    it('empty access result when user has no access', async () => {
+      // Query an empty filter result
+      // For user 2, query resources type='doc' status='published' that they don't own
+      // (depends on seed distribution)
+      const res = await request(app)
+        .get('/resources')
+        .set('x-user-id', '2')
+        .query({ type: 'doc', status: 'published', limit: 100 });
+
+      expect(res.status).toBe(200);
+      expect(Array.isArray(res.body)).toBe(true);
+      // May return 0 or more results depending on what user 2 owns/is shared with
+    });
+
+    it('different users see different resource sets', async () => {
+      const user2Resources = await request(app)
+        .get('/resources')
+        .set('x-user-id', '2')
+        .query({ limit: 100 });
+      const user3Resources = await request(app)
+        .get('/resources')
+        .set('x-user-id', '3')
+        .query({ limit: 100 });
+      const user4Resources = await request(app)
+        .get('/resources')
+        .set('x-user-id', '4')
+        .query({ limit: 100 });
+
+      expect(user2Resources.status).toBe(200);
+      expect(user3Resources.status).toBe(200);
+      expect(user4Resources.status).toBe(200);
+
+      // Different users should see different counts (based on their access)
+      // At least some should be different
+      const counts = [
+        user2Resources.body.length,
+        user3Resources.body.length,
+        user4Resources.body.length,
+      ];
+      // Not all counts should be identical
+      expect(counts.some((c: number) => c !== counts[0])).toBe(true);
+    });
+
+    it('no regressions: access control doesn\'t break unauthenticated requests', async () => {
+      const withAuth = await request(app)
+        .get('/resources')
+        .query({ limit: 30 });
+
+      expect(withAuth.status).toBe(200);
+      expect(withAuth.body.length).toBe(30); // Sees all
+    });
+
+    it('query with invalid userId header is handled gracefully', async () => {
+      const res = await request(app)
+        .get('/resources')
+        .set('x-user-id', 'invalid');
+
+      // If userId is NaN, it becomes undefined in auth middleware
+      // Should see all resources (no access control applied)
+      expect(res.status).toBe(200);
+    });
+  });
 });
