@@ -16,12 +16,43 @@ export function createApp() {
   app.use(authStub);
 
   // GET /resources
-  // Caller #1 of the shared findResources path.
-  // Returns ALL resources — no filtering, no pagination, no input validation.
-  // (See CHALLENGE.md, task 1.)
+  // Task 1: Enhanced endpoint with filtering, pagination, and input validation.
+  // Supports query parameters:
+  //   - type: filter by resource type (doc, sheet, slide)
+  //   - status: filter by status (draft, published, archived)
+  //   - limit: number of results (1-100, default 20)
+  //   - offset: pagination offset (default 0)
   app.get('/resources', async (_req, res, next) => {
     try {
-      const resources = await findResources();
+      // Parse and validate pagination parameters
+      const limit = _req.query.limit ? parseInt(_req.query.limit as string, 10) : DEFAULT_LIMIT;
+      const offset = _req.query.offset ? parseInt(_req.query.offset as string, 10) : 0;
+
+      if (Number.isNaN(limit) || limit < 1 || limit > MAX_LIMIT) {
+        return res.status(400).json({ error: `limit must be between 1 and ${MAX_LIMIT}` });
+      }
+      if (Number.isNaN(offset) || offset < 0) {
+        return res.status(400).json({ error: 'offset must be a non-negative integer' });
+      }
+
+      // Validate type filter
+      const type = _req.query.type as string | undefined;
+      if (type !== undefined && !VALID_TYPES.includes(type)) {
+        return res.status(400).json({ error: `type must be one of: ${VALID_TYPES.join(', ')}` });
+      }
+
+      // Validate status filter
+      const status = _req.query.status as string | undefined;
+      if (status !== undefined && !VALID_STATUSES.includes(status)) {
+        return res.status(400).json({ error: `status must be one of: ${VALID_STATUSES.join(', ')}` });
+      }
+
+      const resources = await findResources({
+        limit,
+        offset,
+        type,
+        status,
+      });
       res.json(resources);
     } catch (err) {
       next(err);
