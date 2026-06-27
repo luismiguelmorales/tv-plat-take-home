@@ -2,6 +2,14 @@ import express from 'express';
 import { authStub } from './middleware/auth';
 import { findResources } from './data/resources';
 
+// Valid filter values
+const VALID_TYPES = ['doc', 'sheet', 'slide'];
+const VALID_STATUSES = ['draft', 'published', 'archived'];
+
+// Pagination configuration
+const DEFAULT_LIMIT = 20;
+const MAX_LIMIT = 100;
+
 export function createApp() {
   const app = express();
   app.use(express.json());
