@@ -28,6 +28,7 @@ export async function findResources(
   opts: FindResourcesOpts = {},
 ): Promise<ResourceRow[]> {
   const params: unknown[] = [];
+  const whereClauses: string[] = [];
   let sql = `
     SELECT id, owner_id, type, status, title, created_at, updated_at
     FROM resources
@@ -35,17 +36,39 @@ export async function findResources(
 
   if (opts.ownerId !== undefined) {
     params.push(opts.ownerId);
-    sql += ` WHERE owner_id = $${params.length}`;
+    whereClauses.push(`owner_id = $${params.length}`);
+  }
+
+  if (opts.type !== undefined) {
+    params.push(opts.type);
+    whereClauses.push(`type = $${params.length}`);
+  }
+
+  if (opts.status !== undefined) {
+    params.push(opts.status);
+    whereClauses.push(`status = $${params.length}`);
+  }
+
+  if (whereClauses.length > 0) {
+    sql += ` WHERE ${whereClauses.join(' AND ')}`;
   }
 
   // orderBy is only ever passed internally (never from request input).
   if (opts.orderBy) {
     sql += ` ORDER BY ${opts.orderBy}`;
+  } else {
+    // Default ordering for consistent pagination
+    sql += ` ORDER BY created_at DESC, id`;
   }
 
   if (opts.limit !== undefined) {
     params.push(opts.limit);
     sql += ` LIMIT $${params.length}`;
+  }
+
+  if (opts.offset !== undefined) {
+    params.push(opts.offset);
+    sql += ` OFFSET $${params.length}`;
   }
 
   const result = await pool.query<ResourceRow>(sql, params);
